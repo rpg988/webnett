@@ -1,0 +1,138 @@
+from flask import Flask, render_template, request, redirect, url_for, flash, session
+from datetime import datetime
+import sqlite3
+import os
+import smtplib
+from email.message import EmailMessage
+from werkzeug.security import generate_password_hash, check_password_hash
+from dotenv import load_dotenv
+
+# ---------- Load Environment ----------
+load_dotenv()
+
+# ---------- App Setup ----------
+app = Flask(__name__)
+app.secret_key = os.getenv("SECRET_KEY", "cybernett_fallback_key")
+
+# ---------- Company Email ----------
+COMPANY_EMAIL = os.getenv("COMPANY_EMAIL")
+SMTP_USERNAME = os.getenv("SMTP_USERNAME")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
+SMTP_SERVER = "smtp.gmail.com"
+SMTP_PORT = 587
+
+DB_NAME = "cybernett.db"
+
+# ---------- Database ----------
+def init_db():
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT,
+            email TEXT,
+            message TEXT,
+            created_at TEXT
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS admin (
+            id INTEGER PRIMARY KEY,
+            username TEXT,
+            password TEXT
+        )
+    """)
+
+    cursor.execute("SELECT * FROM admin")
+    if not cursor.fetchone():
+        cursor.execute(
+            "INSERT INTO admin (username, password) VALUES (?, ?)",
+            ("admin", generate_password_hash("admin123"))
+        )
+
+    conn.commit()
+    conn.close()
+
+# ---------- Routes ----------
+@app.route("/")
+def home():
+    return render_template("index.html")
+
+@app.route("/contact", methods=["POST"])
+def contact():
+    name = request.form["name"]
+    email = request.form["email"]
+    message = request.form["message"]
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO messages VALUES (NULL, ?, ?, ?, ?)",
+        (name, email, message, datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    )
+    conn.commit()
+    conn.close()
+
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = "New CYBERNETT Contact Message"
+        msg["From"] = SMTP_USERNAME
+        msg["To"] = COMPANY_EMAIL
+        msg.set_content(
+            f"Name: {name}\nEmail: {email}\n\nMessage:\n{message}"
+        )
+
+        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
+            server.starttls()
+            server.login(SMTP_USERNAME, SMTP_PASSWORD)
+            server.send_message(msg)
+    except Exception as e:
+        print("Email error:", e)
+
+    flash("Message sent successfully!")
+    return redirect(url_for("home"))
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        username = request.form["username"]
+        password = request.form["password"]
+
+        conn = sqlite3.connect(DB_NAME)
+        cursor = conn.cursor()
+        cursor.execute("SELECT password FROM admin WHERE username = ?", (username,))
+        row = cursor.fetchone()
+        conn.close()
+
+        if row and check_password_hash(row[0], password):
+            session["admin"] = True
+            return redirect(url_for("admin"))
+
+        flash("Invalid login")
+    return render_template("login.html")
+
+@app.route("/admin")
+def admin():
+    if not session.get("admin"):
+        return redirect(url_for("login"))
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM messages ORDER BY id DESC")
+    messages = cursor.fetchall()
+    conn.close()
+
+    return render_template("admin.html", messages=messages)
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+# ---------- Run ----------
+if __name__ == "__main__":
+    init_db()
+    app.run(debug=True)
